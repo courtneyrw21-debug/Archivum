@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Ashworth Memorial Library & Rotunda</title>
+  <style>
+    :root { --ink:#1a1410; --walnut:#2c2118; --parchment:#e8dcc8; --brass:#c4a46a; --muted:#9a8d7a; }
+    html, body { margin:0; height:100%; background:var(--ink); color:var(--parchment); font-family: Georgia, "Times New Roman", serif; overflow:hidden; touch-action:none; }
+    canvas { display:block; width:100%; height:100%; }
+    #ui { position:fixed; inset:0; pointer-events:none; z-index:10; }
+    #blocker { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(22,17,14,.72); pointer-events:auto; }
+    #panel { width:min(34rem, calc(100% - 2rem)); background:#2c2118; border:1px solid #3a3028; border-radius:16px; padding:2rem 1.75rem; box-shadow: 0 20px 50px rgba(0,0,0,0.8); }
+    h1 { font-size:clamp(2rem, 5vw, 3rem); font-weight:600; margin:0.35rem 0 0; letter-spacing:-0.03em; line-height:1.1; color:#fef08a; }
+    .kicker { color:var(--brass); letter-spacing:.22em; text-transform:uppercase; font-size:.72rem; }
+    p { color:#cbbfa8; line-height:1.5; }
+    button { font:inherit; cursor:pointer; }
+    .row { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:1.1rem; }
+    .primary { flex:1; min-height:48px; background:var(--parchment); color:var(--ink); border:0; border-radius:8px; font-weight:600; padding:0 1rem; transition: background .2s ease; }
+    .primary:hover { background:#fff; }
+    .ghost { flex:1; min-height:48px; background:transparent; color:var(--parchment); border:1px solid #c4a46a80; border-radius:8px; padding:0 1rem; }
+    #hud { position:absolute; left:1rem; top:1rem; background:rgba(22,17,14,.78); border:1px solid #3a3028; border-radius:12px; padding:.7rem 1rem; backdrop-filter: blur(8px); }
+    #hud b { display:block; font-size:1.15rem; color:#fef08a; }
+    #hud i { color:var(--brass); font-size:.85rem; }
+    #cross { position:absolute; left:50%; top:50%; width:10px; height:10px; margin:-5px 0 0 -5px; border:1px solid rgba(232,220,200,.75); border-radius:50%; }
+    #plaque { position:absolute; left:50%; bottom:5.5rem; transform:translateX(-50%); width:min(28rem, calc(100% - 2rem)); background:rgba(22,17,14,.92); border:1px solid #c4a46a99; border-radius:12px; padding:1rem 1.2rem; text-align:center; display:none; box-shadow: 0 10px 30px rgba(0,0,0,0.8); }
+    #stick { display:none; position:absolute; left:1.25rem; bottom:1.5rem; width:7rem; height:7rem; border-radius:50%; border:1px solid rgba(232,220,200,.25); background:rgba(44,33,24,.5); pointer-events:auto; }
+    #knob { position:absolute; left:50%; top:50%; width:3rem; height:3rem; margin:-1.5rem 0 0 -1.5rem; border-radius:50%; background:rgba(232,220,200,.8); }
+    @media (pointer:coarse) { #stick { display:block; } }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div id="blocker">
+      <div id="panel">
+        <div class="kicker">Est. 1894 • Victorian Rotunda</div>
+        <h1>Ashworth Memorial Library</h1>
+        <p>Four rooms of a working Victorian library — marble atrium & rotunda, west stacks, east reading hall, and special collections. Click to look. WASD to walk.</p>
+        <div class="row">
+          <button class="primary" id="enter">Enter the library</button>
+        </div>
+        <p style="font-size:.9rem;margin:.8rem 0 0">Shift to hurry. Esc to pause. On a phone, use the left stick and drag to look.</p>
+      </div>
+    </div>
+    <div id="hud" style="display:none"><b id="roomName">Grand Atrium</b><i id="roomLatin">Atrium Magnum</i></div>
+    <div id="cross" style="display:none"></div>
+    <div id="plaque"><b id="pTitle"></b><div id="pBody" style="color:#cbbfa8;margin-top:.35rem;font-size:.92rem"></div></div>
+    <div id="stick"><div id="knob"></div></div>
+  </div>
+  <script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.185.1/build/three.module.js";
+import { VRButton } from "https://cdn.jsdelivr.net/npm/three@0.185.1/examples/jsm/webxr/VRButton.js";
+import { RoomEnvironment } from "https://cdn.jsdelivr.net/npm/three@0.185.1/examples/jsm/environments/RoomEnvironment.js";
+
+const $ = (id) => document.getElementById(id);
+const blocker = $("blocker");
+const enterBtn = $("enter");
+const hud = $("hud");
+const cross = $("cross");
+const plaque = $("plaque");
+const stickEl = $("stick");
+const knob = $("knob");
+
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return ((t^t>>>14)>>>0)/4294967296}}
+function range(rng,a,b){return a+rng()*(b-a)}
+function canvasTex(w,h,draw,rx=1,ry=1){
+  const c=document.createElement("canvas"); c.width=w; c.height=h;
+  const ctx=c.getContext("2d"); draw(ctx,w,h);
+  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(rx,ry); t.anisotropy=8; return t;
+}
+function wood(seed,base="#6b4a2e"){
+  const rng=mulberry32(seed);
+  return canvasTex(256,256,(ctx,w,h)=>{
+    ctx.fillStyle=base; ctx.fillRect(0,0,w,h);
+    for(let i=0;i<50;i++){ const x=rng()*w; ctx.strokeStyle=`rgba(20,10,4,${0.06+rng()*0.12})`; ctx.lineWidth=1+rng()*3; ctx.beginPath(); ctx.moveTo(x,0); for(let y=0;y<=h;y+=8) ctx.lineTo(x+Math.sin(y*0.05+i)*8,y); ctx.stroke(); }
+  },4,4);
+}
+function parquet(){
+  const rng=mulberry32(42);
+  return canvasTex(256,256,(ctx,w,h)=>{
+    const tones=["#7a5233","#6b4529","#8a5a38","#5c3a24"];
+    for(let y=0;y<h;y+=16){ const off=(Math.floor(y/16)%2)*32; for(let x=-32;x<w;x+=64){ ctx.fillStyle=tones[Math.floor(rng()*tones.length)]; ctx.fillRect(x+off,y,63,15); } }
+  },8,8);
+}
+function marble(){
+  const rng=mulberry32(9);
+  return canvasTex(256,256,(ctx,w,h)=>{
+    ctx.fillStyle="#d8d0c4"; ctx.fillRect(0,0,w,h);
+    for(let i=0;i<12;i++){ ctx.strokeStyle=`rgba(90,80,70,${0.15+rng()*0.2})`; ctx.beginPath(); let x=rng()*w,y=0; ctx.moveTo(x,y); while(y<h){ x+=Math.sin(y*0.03+i)*8; y+=8; ctx.lineTo(x,y);} ctx.stroke(); }
+  },2,2);
+}
+function plaster(){ return canvasTex(128,128,(ctx,w,h)=>{ ctx.fillStyle="#cbb79a"; ctx.fillRect(0,0,w,h); },3,3); }
+function leather(){ const rng=mulberry32(11); return canvasTex(128,128,(ctx,w,h)=>{ ctx.fillStyle="#3b2216"; ctx.fillRect(0,0,w,h); for(let i=0;i<200;i++){ ctx.fillStyle=`rgba(0,0,0,${0.05+rng()*0.08})`; ctx.fillRect(rng()*w,rng()*h,2,2);} },2,2); }
+function rug(){ return canvasTex(256,256,(ctx,w,h)=>{ ctx.fillStyle="#4a1e1a"; ctx.fillRect(0,0,w,h); ctx.strokeStyle="#c4a46a"; ctx.lineWidth=10; ctx.strokeRect(12,12,w-24,h-24); ctx.fillStyle="#1e3d32"; ctx.beginPath(); ctx.moveTo(w/2,50); ctx.lineTo(w-50,h/2); ctx.lineTo(w/2,h-50); ctx.lineTo(50,h/2); ctx.closePath(); ctx.fill(); }); }
+function spines(){
+  const rng=mulberry32(77); const cols=["#6b2d2d","#8b3a2a","#2c4a3e","#1e3a5f","#3d2b1f","#5c4a2a","#4a1c2c","#2b2b2b","#6a5a3a"];
+  return canvasTex(256,256,(ctx,w,h)=>{
+    for(let r=0;r<8;r++) for(let c=0;c<8;c++){ const x=c*(w/8), y=r*(h/8); ctx.fillStyle=cols[Math.floor(rng()*cols.length)]; ctx.fillRect(x,y,w/8-1,h/8); ctx.fillStyle="#c4a46a"; ctx.fillRect(x+3,y+6,w/8-8,2); }
+  });
+}
+function signTex(title, sub){
+  return canvasTex(512,160,(ctx,w,h)=>{
+    ctx.fillStyle="#2c2118"; ctx.fillRect(0,0,w,h);
+    ctx.strokeStyle="#c4a46a"; ctx.lineWidth=8; ctx.strokeRect(8,8,w-16,h-16);
+    ctx.fillStyle="#e8dcc8"; ctx.font="600 40px Georgia"; ctx.textAlign="center"; ctx.fillText(title,w/2,78);
+    ctx.fillStyle="#c4a46a"; ctx.font="italic 20px Georgia"; ctx.fillText(sub,w/2,118);
+  });
+}
+function windowView(){
+  return canvasTex(128,256,(ctx,w,h)=>{
+    const g=ctx.createLinearGradient(0,0,0,h); g.addColorStop(0,"#9eb4c8"); g.addColorStop(1,"#6a7a58"); ctx.fillStyle=g; ctx.fillRect(0,0,w,h);
+  });
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:"high-performance" });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+document.body.prepend(renderer.domElement);
+try { const vr = VRButton.createButton(renderer); vr.style.position="fixed"; vr.style.bottom="18px"; vr.style.right="18px"; vr.style.left="auto"; document.body.appendChild(vr); } catch(e) {}
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0c0a08);
+scene.fog = new THREE.Fog(0x1a1410, 16, 42);
+const camera = new THREE.PerspectiveCamera(72, innerWidth/innerHeight, 0.08, 80);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const colliders = [];
+const interactables = [];
+function aabb(x,y,z,sx,sy,sz){ return {minX:x-sx/2,maxX:x+sx/2,minY:y-sy/2,maxY:y+sy/2,minZ:z-sz/2,maxZ:z+sz/2}; }
+
+const woodMap=wood(1), darkMap=wood(2,"#4a2e1c"), floorMap=parquet(), marbleMap=marble(), plasterMap=plaster(), leatherMap=leather(), rugMap=rug(), spineMap=spines(), winMap=windowView();
+const matWood=new THREE.MeshStandardMaterial({map:woodMap, roughness:.72, metalness:.04});
+const matDark=new THREE.MeshStandardMaterial({map:darkMap, roughness:.7, metalness:.04});
+const matFloor=new THREE.MeshStandardMaterial({map:floorMap, roughness:.45});
+const matMarble=new THREE.MeshStandardMaterial({map:marbleMap, roughness:.28, metalness:.08});
+const matPlaster=new THREE.MeshStandardMaterial({map:plasterMap, roughness:.9});
+const matLeather=new THREE.MeshStandardMaterial({map:leatherMap, roughness:.8});
+const matRug=new THREE.MeshStandardMaterial({map:rugMap, roughness:.95});
+const matBook=new THREE.MeshLambertMaterial();
+const matBrass=new THREE.MeshStandardMaterial({color:0xc4a46a, metalness:.85, roughness:.35});
+const matGreen=new THREE.MeshStandardMaterial({color:0x1e3d32, roughness:.35, transparent:true, opacity:.72, emissive:0x0a2018, emissiveIntensity:.4});
+const matGlow=new THREE.MeshStandardMaterial({color:0xffe6b0, emissive:0xffcc77, emissiveIntensity:2.2});
+const matFire=new THREE.MeshStandardMaterial({color:0xff6a20, emissive:0xff4a10, emissiveIntensity:3});
+const matGlass=new THREE.MeshStandardMaterial({color:0x88aacc, transparent:true, opacity:.18, roughness:.05});
+const matPaper=new THREE.MeshStandardMaterial({color:0xe8dcc8, roughness:.9});
+const matWin=new THREE.MeshStandardMaterial({map:winMap, emissive:0x8899aa, emissiveIntensity:.35});
+const matCeil=new THREE.MeshStandardMaterial({color:0xbba78a, roughness:.88});
+
+const box=new THREE.BoxGeometry(1,1,1);
+const sph=new THREE.SphereGeometry(1,18,14);
+const cyl=new THREE.CylinderGeometry(1,1,1,14);
+const torus=new THREE.TorusGeometry(1,.12,8,20);
+
+function add(geo,mat,x,y,z,sx,sy,sz,collide=false){
+  const m=new THREE.Mesh(geo,mat); m.position.set(x,y,z); m.scale.set(sx,sy,sz); m.castShadow=true; m.receiveShadow=true; scene.add(m);
+  if(collide) colliders.push(aabb(x,y,z,Math.abs(sx),Math.abs(sy),Math.abs(sz)));
+  return m;
+}
+const doorW=3.05, doorH=3.55, thick=.5;
+function wallZ(z,x0,x1,h,doorX){
+  const y=h/2;
+  if(doorX==null){ add(box,matPlaster,(x0+x1)/2,y,z,x1-x0,h,thick,true); return; }
+  const half=doorW/2, lw=doorX-half-x0, rw=x1-(doorX+half);
+  if(lw>0.15) add(box,matPlaster,x0+lw/2,y,z,lw,h,thick,true);
+  if(rw>0.15) add(box,matPlaster,x1-rw/2,y,z,rw,h,thick,true);
+  add(box,matPlaster,doorX,doorH+(h-doorH)/2,z,doorW,h-doorH,thick,true);
+  add(box,matDark,doorX-half,doorH/2,z,.16,doorH,.58,true);
+  add(box,matDark,doorX+half,doorH/2,z,.16,doorH,.58,true);
+}
+function wallX(x,z0,z1,h,doorZ){
+  const y=h/2;
+  if(doorZ==null){ add(box,matPlaster,x,y,(z0+z1)/2,thick,h,z1-z0,true); return; }
+  const half=doorW/2, aw=doorZ-half-z0, bw=z1-(doorZ+half);
+  if(aw>0.15) add(box,matPlaster,x,y,z0+aw/2,thick,h,aw,true);
+  if(bw>0.15) add(box,matPlaster,x,y,z1-bw/2,thick,h,bw,true);
+  add(box,matPlaster,x,doorH+(h-doorH)/2,doorZ,thick,h-doorH,doorW,true);
+  add(box,matDark,x,doorH/2,doorZ-half,.58,doorH,.16,true);
+  add(box,matDark,x,doorH/2,doorZ+half,.58,doorH,.16,true);
+}
+
+// Floor and ceiling
+add(box,matMarble,0,-.08,0,16.6,.16,16.6);
+add(box,matFloor,-17.2,-.08,0,18.4,.16,16.6);
+add(box,matFloor,17.2,-.08,0,18.4,.16,16.6);
+add(box,matFloor,0,-.08,-16.2,16.6,.16,16.4);
+add(box,matCeil,0,7.55,0,16.6,.18,16.6);
+add(box,matCeil,-17.2,5.35,0,18.4,.18,16.6);
+add(box,matCeil,17.2,5.35,0,18.4,.18,16.6);
+add(box,matCeil,0,5.35,-16.2,16.6,.18,16.4);
+for(let i=-2;i<=2;i++){ add(box,matDark,i*3.1,7.32,0,.26,.32,16.4); add(box,matDark,0,7.32,i*3.1,16.4,.32,.26); }
+
+// Room Walls & Doorways
+wallZ(8.05,-8.3,8.3,7.5,null);
+wallZ(-8.05,-8.3,8.3,7.5,0);
+wallX(-8.05,-8.3,8.3,7.5,0);
+wallX(8.05,-8.3,8.3,7.5,0);
+wallX(-26.2,-8.3,8.3,5.25,null);
+wallZ(8.05,-26.4,-8.05,5.25,null);
+wallZ(-8.05,-26.4,-8.05,5.25,null);
+wallX(26.2,-8.3,8.3,5.25,null);
+wallZ(8.05,8.05,26.4,5.25,null);
+wallZ(-8.05,8.05,26.4,5.25,null);
+wallZ(-24.2,-8.3,8.3,5.25,null);
+wallX(-8.05,-24.4,-8.05,5.25,null);
+wallX(8.05,-24.4,-8.05,5.25,null);
+
+// Windows
+function windowAt(x,y,z,w,h,axis){
+  add(box,matWin,x,y,z, axis==="x"?0.08:w, h, axis==="z"?0.08:w);
+  add(box,matDark,x,y,z, axis==="x"?0.12:w+0.16, h+0.16, axis==="z"?0.12:w+0.16);
+}
+windowAt(26.05,2.6,-4.2,1.6,3.2,"x"); windowAt(26.05,2.6,0,1.6,3.2,"x"); windowAt(26.05,2.6,4.2,1.6,3.2,"x");
+windowAt(-26.05,3.4,-3,1.3,1.4,"x"); windowAt(-26.05,3.4,3,1.3,1.4,"x");
+windowAt(-4.2,2.6,-24.05,1.6,2.8,"z"); windowAt(4.2,2.6,-24.05,1.6,2.8,"z");
+windowAt(-3.5,4.6,8.05,1.8,1.6,"z"); windowAt(3.5,4.6,8.05,1.8,1.6,"z");
+
+// Signs
+function addSign(x,y,z,title,sub,rotY){
+  const m=add(box,new THREE.MeshStandardMaterial({map:signTex(title,sub), roughness:.7}),x,y,z,2.4,.7,.08);
+  m.rotation.y=rotY;
+}
+addSign(0,4.05,-7.55,"SPECIAL COLLECTIONS","Codices Rari",0);
+addSign(-7.55,4.05,0,"WEST STACKS","000 — 900",Math.PI/2);
+addSign(7.55,4.05,0,"READING HALL","Silentium",-Math.PI/2);
+addSign(0,3.2,7.55,"ASHWORTH MEMORIAL","Est. 1894",Math.PI);
+
+// Grand Atrium / Rotunda Pillars & Chandelier
+for(const [cx,cz] of [[-4.2,-4.2],[4.2,-4.2],[-4.2,4.2],[4.2,4.2]]){
+  add(cyl,matMarble,cx,3.4,cz,.32,6.8,.32,true);
+  add(box,matMarble,cx,.18,cz,.9,.36,.9,true);
+}
+add(torus,matBrass,0,6.55,0,1.35,1.35,1.35);
+add(cyl,matBrass,0,7.1,0,.04,1.1,.04);
+for(let i=0;i<8;i++){ const a=i/8*Math.PI*2, lx=Math.cos(a)*1.35, lz=Math.sin(a)*1.35; add(cyl,matBrass,lx,6.25,lz,.02,.5,.02); add(sph,matGlow,lx,5.95,lz,.08,.1,.08); }
+const chand=new THREE.PointLight(0xffd7a0,28,22,2); chand.position.set(0,5.9,0); chand.castShadow=true; chand.shadow.mapSize.set(1024,1024); scene.add(chand);
+
+// Furniture & Desks
+add(box,matRug,0,.02,.4,7.2,.03,7.2);
+add(box,matDark,0,.55,5.4,4.4,1.1,1.15,true);
+add(box,matWood,0,1.12,5.4,4.6,.08,1.3,true);
+interactables.push({x:0,y:1.2,z:5.2,r:2.2,title:"Circulation Desk",body:"Ashworth Memorial Library — founded 1894. Walk the four rooms. Return nothing; take only silence."});
+add(box,matWood,-5.6,.7,5.5,1.4,1.4,.7,true);
+interactables.push({x:-5.6,y:1,z:5.5,r:1.6,title:"Card Catalog",body:"A–Z drawers in oak. The last card filed was 12 March 1978: Zoology, comparative."});
+
+function lamp(x,y,z){ add(cyl,matBrass,x,y+.04,z,.12,.08,.12); add(cyl,matBrass,x,y+.22,z,.025,.36,.025); add(cyl,matGreen,x,y+.48,z,.18,.16,.18); add(sph,matGlow,x,y+.42,z,.05,.05,.05); }
+function chair(x,z,rot){
+  add(box,matLeather,x,.48,z,.52,.08,.52,true);
+  const b=add(box,matLeather,x,.92,z,.52,.8,.08); b.rotation.y=rot;
+  b.position.set(x-Math.sin(rot)*0.22,.92,z-Math.cos(rot)*0.22);
+}
+function table(x,z,w,d){
+  add(box,matDark,x,.74,z,w,.07,d,true);
+  for(const [lx,lz] of [[-w/2+.12,-d/2+.12],[w/2-.12,-d/2+.12],[-w/2+.12,d/2-.12],[w/2-.12,d/2-.12]]) add(cyl,matDark,x+lx,.37,z+lz,.05,.74,.05);
+}
+
+// Instanced Books & Bookshelves
+const rng=mulberry32(1894);
+const dummy=new THREE.Object3D();
+const bookCol=new THREE.Color();
+const COLS=[0x6b2d2d,0x8b3a2a,0x2c4a3e,0x1e3a5f,0x3d2b1f,0x5c4a2a,0x4a1c2c,0x2b2b2b,0x6a5a3a,0x3a4a5c];
+const MAX=3800;
+const books=new THREE.InstancedMesh(box, matBook, MAX);
+books.castShadow=true; books.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+let bc=0;
+function addBook(x,y,z,rotY,bw,bh,bd){
+  if(bc>=MAX) return;
+  dummy.position.set(x,y+bh/2,z); dummy.rotation.set(0,rotY,0); dummy.scale.set(bw,bh,bd); dummy.updateMatrix();
+  books.setMatrixAt(bc, dummy.matrix);
+  bookCol.setHex(COLS[Math.floor(rng()*COLS.length)]);
+  books.setColorAt(bc, bookCol);
+  bc++;
+}
+function fillShelf(x,y,z,len,rotY){
+  let cur=-len/2+.04, end=len/2-.04;
+  while(cur<end && bc<MAX){
+    const bw=range(rng,.04,.09), bh=range(rng,.22,.34);
+    if(cur+bw>end) break;
+    addBook(x+Math.cos(rotY)*cur, y, z+Math.sin(rotY)*cur, rotY, bw, bh, .2);
+    cur+=bw+.006;
+  }
+}
+function rangeStacks(x,z0,z1){
+  const z=(z0+z1)/2, len=z1-z0, h=2.55;
+  add(box,matWood,x,h/2,z,.72,h,len,true);
+  for(let s=0;s<6;s++){ const y=.1+s*((h-.18)/6); fillShelf(x-.2,y,z,len-.2,Math.PI/2); fillShelf(x+.2,y,z,len-.2,Math.PI/2); }
+}
+function caseAlong(x,z,len,rotY){
+  const depth=.38, h=2.55;
+  const sx=Math.abs(Math.sin(rotY))>0.5?depth:len;
+  const sz=Math.abs(Math.cos(rotY))>0.5?depth:len;
+  add(box,matWood,x,h/2,z,sx,h,sz,true);
+  const nx=-Math.sin(rotY), nz=Math.cos(rotY);
+  for(let s=0;s<6;s++) fillShelf(x+nx*.08, .12+s*((h-.2)/6), z+nz*.08, len-.12, rotY);
+}
+[-23.6,-20.4,-17.2,-14,-10.8].forEach(x=>rangeStacks(x,-6.4,6.4));
+interactables.push({x:-17,y:1.4,z:0,r:3,title:"West Book Stacks",body:"Oak ranges hold the circulating collection. Aisles run north–south."});
+
+// East Reading Hall
+add(box,matRug,17,.02,0,14,.025,10);
+[-4.2,0,4.2].forEach(tz=>{
+  table(17.2,tz,7.2,1.15); lamp(14.6,.78,tz); lamp(17.2,.78,tz); lamp(19.8,.78,tz);
+  chair(15.4,tz-.85,0); chair(17.2,tz-.85,0); chair(19,tz-.85,0);
+  chair(15.4,tz+.85,Math.PI); chair(17.2,tz+.85,Math.PI); chair(19,tz+.85,Math.PI);
+  add(box,matPaper,16.4,.8,tz,.45,.02,.32);
+});
+caseAlong(12.2,-6.6,6.5,0); caseAlong(22.2,-6.6,6.5,0);
+caseAlong(12.2,6.6,6.5,Math.PI); caseAlong(22.2,6.6,6.5,Math.PI);
+interactables.push({x:17,y:1.2,z:0,r:3.5,title:"East Reading Hall",body:"Silence is requested. Green shades burn from opening until dusk."});
+
+// Special Collections & Hearth
+add(box,matRug,0,.02,-16,6.5,.03,8);
+function vitrine(x,z,title,body){
+  add(box,matDark,x,.45,z,1.8,.9,.9,true);
+  add(box,matGlass,x,1.15,z,1.7,.55,.8);
+  add(box,matBrass,x,1.44,z,1.82,.05,.92);
+  add(box,matPaper,x,.95,z,.7,.02,.5);
+  interactables.push({x,y:1.1,z,r:1.6,title,body});
+}
+vitrine(-2.2,-14.2,"Book of Hours, c. 1480","Illuminated vellum. The gold leaf still catches the firelight.");
+vitrine(2.2,-14.2,"Ashworth Letters","Correspondence of the founder, bound in morocco, 1861–1894.");
+vitrine(0,-18.4,"Celestial Atlas","Hand-colored plates of the southern sky.");
+add(cyl,matDark,-5.2,.45,-20.2,.28,.9,.28,true);
+add(sph,new THREE.MeshStandardMaterial({color:0x2c4a3e, roughness:.55}),-5.2,1.15,-20.2,.38,.38,.38);
+add(box,matMarble,0,1.1,-23.55,2.6,2.2,.7,true);
+add(box,matFire,0,.55,-23.15,.9,.5,.2);
+const fire=new THREE.PointLight(0xff6a22,10,12,2); fire.position.set(0,.9,-22.4); scene.add(fire);
+chair(-1.6,-21.2,.4); chair(1.6,-21.2,-.4);
+caseAlong(-6.6,-16,5.5,Math.PI/2); caseAlong(6.6,-16,5.5,-Math.PI/2);
+interactables.push({x:0,y:1.2,z:-22.5,r:2.2,title:"Ashworth Hearth",body:"The fire is kept from October to April. No book nearer than four feet."});
+caseAlong(-6.6,-5.6,3.2,Math.PI/2); caseAlong(6.6,-5.6,3.2,Math.PI/2);
+
+books.count=bc; books.instanceMatrix.needsUpdate=true; if(books.instanceColor) books.instanceColor.needsUpdate=true; scene.add(books);
+
+// Lighting
+const hemi=new THREE.HemisphereLight(0xc8d4e0,0x3a2a1c,.55); scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xffe6c0,.55); sun.position.set(12,18,8); scene.add(sun);
+scene.add(new THREE.PointLight(0xc4b090,8,14,2)).position.set(-17,3.4,0);
+scene.add(new THREE.PointLight(0xffd9a0,12,16,2)).position.set(17,3.2,0);
+scene.add(new THREE.PointLight(0xe8c090,7,12,2)).position.set(0,3,-16);
+
+// Dust Particles
+const n=500, pos=new Float32Array(n*3);
+for(let i=0;i<n;i++){ pos[i*3]=range(rng,-26,26); pos[i*3+1]=range(rng,.4,6.5); pos[i*3+2]=range(rng,-24,8); }
+const dustG=new THREE.BufferGeometry(); dustG.setAttribute("position", new THREE.BufferAttribute(pos,3));
+const dust=new THREE.Points(dustG, new THREE.PointsMaterial({size:.028,color:0xe8dcc8,transparent:true,opacity:.32,depthWrite:false}));
+scene.add(dust);
+
+// Controls & Camera Rig
+const yawObj=new THREE.Object3D();
+const pitchObj=new THREE.Object3D(); pitchObj.position.y=1.62;
+yawObj.add(pitchObj); pitchObj.add(camera); camera.position.set(0,0,0);
+yawObj.position.set(0,0,4.2); scene.add(yawObj);
+let yaw=0, pitch=0, vx=0, vz=0, locked=false;
+const keys=new Set();
+const stick={x:0,y:0};
+const look={x:0,y:0};
+const R=.28, H=1.7, WALK=3.15, SPRINT=5.05;
+
+function hits(x,z){
+  for(const c of colliders){
+    if(H-0.05<c.minY || 0.15>c.maxY) continue;
+    if(c.maxY<=0.05) continue;
+    if(x+R>c.minX && x-R<c.maxX && z+R>c.minZ && z-R<c.maxZ) return true;
+  }
+  return false;
+}
+function roomAt(x,z){
+  if(x<-8.2) return ["West Book Stacks","Bibliotheca Occidens"];
+  if(x>8.2) return ["East Reading Hall","Aula Lectionis"];
+  if(z<-8.2) return ["Special Collections","Codices Rari"];
+  return ["Grand Atrium","Atrium Magnum"];
+}
+
+addEventListener("keydown", e=>{ keys.add(e.code); if(["KeyW","KeyA","KeyS","KeyD","Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.code)) e.preventDefault(); });
+addEventListener("keyup", e=>keys.delete(e.code));
+addEventListener("blur", ()=>keys.clear());
+document.addEventListener("mousemove", e=>{ if(document.pointerLockElement===renderer.domElement){ look.x+=e.movementX; look.y+=e.movementY; }});
+document.addEventListener("pointerlockchange", ()=>{
+  locked = document.pointerLockElement===renderer.domElement;
+  blocker.style.display = locked ? "none" : "flex";
+  hud.style.display = locked ? "block" : "none";
+  cross.style.display = locked ? "block" : "none";
+});
+enterBtn.addEventListener("click", ()=>{
+  const req=renderer.domElement.requestPointerLock.bind(renderer.domElement);
+  try{ const p=req({unadjustedMovement:true}); if(p&&p.catch) p.catch(()=>renderer.domElement.requestPointerLock()); }
+  catch{ renderer.domElement.requestPointerLock(); }
+  unlockAudio();
+});
+addEventListener("resize", ()=>{ camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight); });
+
+let lookPid=null, lastX=0, lastY=0;
+renderer.domElement.addEventListener("pointerdown", e=>{
+  if(matchMedia("(pointer: coarse)").matches){ lookPid=e.pointerId; lastX=e.clientX; lastY=e.clientY; }
+});
+addEventListener("pointermove", e=>{
+  if(lookPid!==e.pointerId) return;
+  look.x += (e.clientX-lastX)*1.6; look.y += (e.clientY-lastY)*1.6; lastX=e.clientX; lastY=e.clientY;
+});
+addEventListener("pointerup", e=>{ if(lookPid===e.pointerId) lookPid=null; });
+
+let spid=null;
+stickEl.addEventListener("pointerdown", e=>{ spid=e.pointerId; stickEl.setPointerCapture(e.pointerId); moveStick(e); });
+stickEl.addEventListener("pointermove", e=>{ if(spid===e.pointerId) moveStick(e); });
+stickEl.addEventListener("pointerup", e=>{ if(spid===e.pointerId){ spid=null; stick.x=0; stick.y=0; knob.style.transform="translate(0,0)"; }});
+function moveStick(e){
+  const r=stickEl.getBoundingClientRect();
+  let x=(e.clientX-(r.left+r.width/2))/(r.width/2);
+  let y=(e.clientY-(r.top+r.height/2))/(r.height/2);
+  const m=Math.hypot(x,y); if(m>1){ x/=m; y/=m; }
+  stick.x=x; stick.y=-y; knob.style.transform=`translate(${x*28}px,${y*28}px)`;
+}
+
+let audioCtx=null;
+function unlockAudio(){
+  if(!audioCtx){ audioCtx=new (window.AudioContext||window.webkitAudioContext)(); const o=audioCtx.createOscillator(); const g=audioCtx.createGain(); o.type="sine"; o.frequency.value=72; g.gain.value=.04; o.connect(g); g.connect(audioCtx.destination); o.start(); }
+  if(audioCtx.state==="suspended") audioCtx.resume();
+}
+
+const timer=new THREE.Timer();
+let acc=0; const STEP=1/60;
+function step(dt){
+  yaw -= look.x*0.0022; pitch -= look.y*0.0022; look.x=0; look.y=0;
+  const lim=Math.PI/2-0.04; pitch=Math.max(-lim, Math.min(lim, pitch));
+  yawObj.rotation.y=yaw; pitchObj.rotation.x=pitch;
+  let wishZ=0, wishX=0;
+  if(keys.has("KeyW")||keys.has("ArrowUp")) wishZ+=1;
+  if(keys.has("KeyS")||keys.has("ArrowDown")) wishZ-=1;
+  if(keys.has("KeyD")||keys.has("ArrowRight")) wishX+=1;
+  if(keys.has("KeyA")||keys.has("ArrowLeft")) wishX-=1;
+  wishX+=stick.x; wishZ+=stick.y;
+  const mag=Math.hypot(wishX,wishZ); if(mag>1){ wishX/=mag; wishZ/=mag; }
+  const fx=-Math.sin(yaw), fz=-Math.cos(yaw), rx=Math.cos(yaw), rz=-Math.sin(yaw);
+  const max=(keys.has("ShiftLeft")||keys.has("ShiftRight"))?SPRINT:WALK;
+  if(mag>0.01){ vx += (fx*wishZ+rx*wishX)*14*dt; vz += (fz*wishZ+rz*wishX)*14*dt; }
+  else { const sp=Math.hypot(vx,vz); if(sp>0){ const drop=Math.min(sp,10*dt); vx*=(sp-drop)/sp; vz*=(sp-drop)/sp; } }
+  const sp=Math.hypot(vx,vz); if(sp>max){ vx=vx/sp*max; vz=vz/sp*max; }
+  let nx=yawObj.position.x+vx*dt, nz=yawObj.position.z;
+  if(hits(nx,nz)){ nx=yawObj.position.x; vx=0; }
+  nz=yawObj.position.z+vz*dt;
+  if(hits(nx,nz)){ nz=yawObj.position.z; vz=0; }
+  yawObj.position.x=nx; yawObj.position.z=nz;
+  const [name,latin]=roomAt(nx,nz);
+  $("roomName").textContent=name; $("roomLatin").textContent=latin;
+  let near=null, best=99;
+  for(const it of interactables){ const d=Math.hypot(it.x-nx,it.z-nz); if(d<it.r && d<best){ near=it; best=d; } }
+  if(near){ plaque.style.display="block"; $("pTitle").textContent=near.title; $("pBody").textContent=near.body; }
+  else plaque.style.display="none";
+  fire.intensity=8.5+Math.sin(performance.now()*0.008)*2.2;
+}
+function animate(){
+  timer.update(); let dt=Math.min(timer.getDelta(),.1); acc+=dt;
+  while(acc>=STEP){ step(STEP); acc-=STEP; }
+  const arr=dustG.attributes.position.array;
+  for(let i=1;i<arr.length;i+=3){ arr[i]+=dt*0.04; if(arr[i]>6.8) arr[i]=0.3; }
+  dustG.attributes.position.needsUpdate=true;
+  renderer.render(scene,camera);
+}
+renderer.setAnimationLoop(animate);
+window.__controlsTest={ getYaw:()=>yaw, getSpeed:()=>Math.hypot(vx,vz), getPosition:()=>({x:yawObj.position.x,y:1.62,z:yawObj.position.z}), setKeys:(codes)=>{ keys.clear(); codes.forEach(c=>keys.add(c)); } };
+  </script>
+</body>
+</html>

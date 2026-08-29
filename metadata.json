@@ -1,0 +1,10 @@
+{
+  "name": "The Book of Enoch: The Truth Map",
+  "description": "Ancient Archivum Apostolicum Vatican 3D Grand Library, Google Maps Global Manuscript Cartography pin-pointing discovery sites (Giving All Glory To YAWH), Truth Map exhibition, multispectral manuscript analysis, and real-time Watcher satellite telemetry.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
